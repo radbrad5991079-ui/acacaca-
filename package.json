@@ -1,0 +1,16 @@
+{
+  "name": "okru-obs-broadcaster-2027",
+  "version": "1.0.0",
+  "description": "GitHub Actions OBS Studio + WebSocket v5 URL-request broadcaster",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node stream.js"
+  },
+  "dependencies": {
+    "obs-websocket-js": "^5.0.6",
+    "playwright": "^1.50.0"
+  }
+}
