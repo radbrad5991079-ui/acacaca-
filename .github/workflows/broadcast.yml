@@ -1,0 +1,161 @@
+name: OBS Live URL Broadcaster
+
+on:
+  workflow_dispatch:
+    inputs:
+      key_id:
+        description: "STREAM_KEYS ID (e.g. 1, 1.1, 2, s1.1, s2.1)"
+        required: true
+        type: string
+        default: "1"
+      urls:
+        description: "Source URL ya comma-separated backup URLs"
+        required: true
+        type: string
+      referer:
+        description: "Optional Referer header (khali chhor sakte hain)"
+        required: false
+        type: string
+        default: ""
+      mode:
+        description: "Resolve mode (auto = best, direct = sirf direct URL, sniff = seedha browser sniff)"
+        required: true
+        type: choice
+        options:
+          - auto
+          - direct
+          - sniff
+        default: auto
+      duration_minutes:
+        description: "Broadcast duration in minutes (max ~340 safe limit)"
+        required: true
+        type: string
+        default: "300"
+      rtmp_base:
+        description: "RTMP ingest base URL"
+        required: false
+        type: string
+        default: "rtmp://ovsu.okcdn.ru/input/"
+
+jobs:
+  broadcast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install OBS Studio, Xvfb, Openbox, PulseAudio, FFmpeg, yt-dlp, Streamlink
+        run: |
+          sudo apt-get update -qq
+          sudo add-apt-repository -y ppa:obsproject/obs-studio
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            obs-studio \
+            xvfb \
+            openbox \
+            pulseaudio \
+            dbus-x11 \
+            ffmpeg \
+            python3-pip \
+            netcat-openbsd
+          pip3 install --break-system-packages -q -U yt-dlp streamlink
+
+      - name: Install Node dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Install Playwright Chromium (only when needed)
+        if: inputs.mode != 'direct'
+        run: npx playwright install --with-deps chromium
+
+      - name: Configure OBS Studio (Headless + WebSocket v5)
+        run: |
+          mkdir -p "$HOME/.config/obs-studio/plugin_config/obs-websocket"
+          mkdir -p "$HOME/.config/obs-studio/basic/profiles/Untitled"
+
+          cat > "$HOME/.config/obs-studio/plugin_config/obs-websocket/config.json" << 'EOF'
+          {
+            "alerts_enabled": false,
+            "auth_required": false,
+            "first_load": false,
+            "server_enabled": true,
+            "server_password": "",
+            "server_port": 4455
+          }
+          EOF
+
+          cat > "$HOME/.config/obs-studio/global.ini" << 'EOF'
+          [General]
+          FirstRun=false
+          WarnBeforeStartingStream=false
+          WarnBeforeStoppingStream=false
+          EnableAutoUpdates=false
+          EOF
+
+          cat > "$HOME/.config/obs-studio/basic/profiles/Untitled/basic.ini" << 'EOF'
+          [Video]
+          BaseCX=1280
+          BaseCY=720
+          OutputCX=1280
+          OutputCY=720
+          FPSCommon=30
+
+          [Output]
+          Mode=Simple
+
+          [SimpleOutput]
+          VBitrate=3000
+          ABitrate=128
+          UseAdvanced=true
+          Preset=veryfast
+          StreamEncoder=x264
+          EOF
+
+      - name: Start Virtual Display, Audio, and OBS Studio
+        run: |
+          pulseaudio --start --exit-idle-time=-1 || true
+          pactl load-module module-null-sink sink_name=virtual_speaker sink_properties=device.description=virtual_speaker || true
+          pactl set-default-sink virtual_speaker || true
+
+          nohup Xvfb :99 -screen 0 1280x720x24 -ac > /tmp/xvfb.log 2>&1 &
+          sleep 2
+
+          DISPLAY=:99 nohup openbox > /tmp/openbox.log 2>&1 &
+          sleep 1
+
+          DISPLAY=:99 nohup obs --disable-shutdown-check --startreplaybuffer=false --minimize-to-tray > /tmp/obs.log 2>&1 &
+
+          for i in $(seq 1 30); do
+            if nc -z 127.0.0.1 4455 2>/dev/null; then
+              echo "OBS WebSocket ready on port 4455!"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "ERROR: OBS WebSocket did not start."
+          cat /tmp/obs.log || true
+          exit 1
+
+      - name: Start OBS URL Broadcaster
+        env:
+          DISPLAY: ":99"
+          KEY_ID: ${{ inputs.key_id }}
+          STREAM_URLS: ${{ inputs.urls }}
+          REFERER: ${{ inputs.referer }}
+          MODE: ${{ inputs.mode }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+          RTMP_BASE: ${{ inputs.rtmp_base }}
+        run: node stream.js
+
+      - name: Stop OBS Studio
+        if: always()
+        run: |
+          pkill -f obs || true
+          pkill -f Xvfb || true
+          pulseaudio -k || true
